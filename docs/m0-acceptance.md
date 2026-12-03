@@ -8,6 +8,7 @@ What it does not prove: anything about presence or posture. This firmware does
 not classify; see `csi-human-sensing.md`.
 
 Architecture and the frozen frame layout: `csi-multi-node-design.md`.
+Topology diagram and program flow: `m0-topology.md`.
 
 ## Before flashing
 
