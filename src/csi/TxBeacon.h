@@ -29,6 +29,8 @@ class TxBeacon {
   uint32_t intervalMs_ = 20;
   uint32_t lastBeaconMs_ = 0;
   uint32_t lastHeartbeatMs_ = 0;
+  uint32_t lastRatePrintMs_ = 0;
+  uint32_t lastPrintedBeacons_ = 0;
   uint32_t lastStatusMs_ = 0;
   uint32_t beacons_ = 0;
   uint32_t lastBeacons_ = 0;
