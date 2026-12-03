@@ -64,6 +64,8 @@ bool onMeasurementNetwork() {
 }
 
 constexpr uint32_t kWifiTimeoutMs = 15000;
+constexpr uint32_t kTxRetryTimeoutMs = 5000;
+constexpr uint32_t kTxRetryIntervalMs = 10000;
 constexpr uint32_t kNtpTimeoutMs = 30000;
 constexpr uint32_t kDisplayIntervalMs = 1000;
 
@@ -73,6 +75,7 @@ NetworkClock networkClock;
 CsiCollector csiCollector;
 TxBeacon txBeacon;
 uint32_t lastDisplayUpdate = 0;
+uint32_t lastTxRetryMs = 0;
 bool streamStarted = false;
 
 void formatCsiStatus(char* buffer, size_t size) {
@@ -118,6 +121,10 @@ void connectAndStartClock() {
     return;
   }
 
+  startServicesAfterJoin();
+}
+
+void startServicesAfterJoin() {
   display.showStatus("Syncing time...", "NTP");
   networkClock.begin();
 
@@ -125,6 +132,7 @@ void connectAndStartClock() {
     Serial.print("Joined uplink only (");
     Serial.print(activeSsid);
     Serial.println("): CSI capture disabled until TX network is up");
+    lastTxRetryMs = millis();
     return;
   }
 
@@ -191,6 +199,21 @@ void loop() {
     display.showStatus("WiFi connection", "lost", "Retrying...");
     Serial.println("WiFi disconnected; reconnecting");
     connectAndStartClock();
+    return;
+  }
+
+  if (!streamStarted && !onMeasurementNetwork() &&
+      millis() - lastTxRetryMs >= kTxRetryIntervalMs) {
+    lastTxRetryMs = millis();
+    display.showStatus("Retrying TX...", CSI_TX_SSID);
+    Serial.print("Retrying TX network (");
+    Serial.print(CSI_TX_SSID);
+    Serial.println(")");
+    if (wifi.connect(CSI_TX_SSID, CSI_TX_PASSWORD, kTxRetryTimeoutMs)) {
+      activeSsid = CSI_TX_SSID;
+      Serial.println("TX network rejoined; starting capture");
+      startServicesAfterJoin();
+    }
     return;
   }
 

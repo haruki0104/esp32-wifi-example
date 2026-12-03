@@ -38,6 +38,8 @@ bool TxBeacon::start(const char* ssid, const char* password, uint8_t channel,
   const uint32_t now = millis();
   lastBeaconMs_ = now;
   lastHeartbeatMs_ = now;
+  lastRatePrintMs_ = now;
+  lastPrintedBeacons_ = 0;
   lastStatusMs_ = now;
   beacons_ = 0;
   lastBeacons_ = 0;
@@ -72,6 +74,15 @@ void TxBeacon::service() {
         }
       }
     }
+  }
+
+  if (now - lastRatePrintMs_ >= 1000) {
+    const uint32_t elapsed = now - lastRatePrintMs_;
+    const uint32_t rate =
+        elapsed == 0 ? 0 : (beacons_ - lastPrintedBeacons_) * 1000 / elapsed;
+    Serial.printf("TX_RATE %lu/s\n", static_cast<unsigned long>(rate));
+    lastRatePrintMs_ = now;
+    lastPrintedBeacons_ = beacons_;
   }
 
   if (now - lastHeartbeatMs_ >= kHeartbeatIntervalMs) {

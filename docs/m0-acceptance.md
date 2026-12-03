@@ -120,7 +120,7 @@ boundary; amplitudes and gap accounting do not.
 
 | symptom | likely cause |
 | --- | --- |
-| node silent, serial says "Joined uplink only" | TX softAP was down at boot; power-cycle the RX after the TX is up (issue #16) |
+| node silent, serial says "Joined uplink only" | TX softAP was down at boot; the RX retries it every ~10 s and joins on its own (issue #16, fixed). If it never joins, check the TX SSID/password |
 | node silent, no CSI line at all | host not on the TX AP, or `CSI_HOST_IP` points at another network |
 | `TX-MAC CHANGES` in the summary | RX re-associated to the home AP mid-run |
 | `malformed` climbing at the frame rate | board built without `CSI_NODE_ID`; the build should now fail instead |
