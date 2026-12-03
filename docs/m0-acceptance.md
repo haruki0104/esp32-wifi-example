@@ -56,22 +56,28 @@ triage below before restarting anything.
 
 One line per node, then totals:
 
-    node 1 (chip 2): 3150 frames, 2 seq gaps, 0 duplicates, txmac <bssid>, clock -40.8 ppm rms 0.06 ms
-    node 2 (chip 2): 3140 frames, 1 seq gaps, 0 duplicates, txmac <bssid>, clock +27.5 ppm rms 0.20 ms
-    2 node(s), 6000 merged rows at dt=0.05s
-    frames=6290 malformed=0 tx_frames_ignored=600
+    node 1 (chip 2): 6200 frames (10.33/s), 39 seq gaps, 0 duplicates, txmac <bssid>, clock -40.8 ppm rms 0.06 ms
+    node 2 (chip 2): 6168 frames (10.28/s), 36 seq gaps, 0 duplicates, txmac <bssid>, clock +27.5 ppm rms 0.20 ms
+    2 node(s), 6002 merged rows at dt=0.2s
+    frames=12368 malformed=0 tx_frames_ignored=600
 
-- **frames** is a measurement, not an assumption. `CsiCollector` also pings the
+- **frames/s** is a measurement, not an assumption. `CsiCollector` also pings the
   gateway every 100 ms, so the observed rate sits *above* the softAP broadcast
-  rate (`1/T`). Report frames/s; do not report `1/T` as the rate.
+  rate (`1/T`). Report this number; do not report `1/T` as the rate. A node under
+  `--rate-floor` (5 fps, the abort floor) gets a `WARNING` line and, with
+  `--strict`, a non-zero exit.
 - **seq gaps** are UDP loss plus anything the firmware dropped; sustained gaps
   mean the radio link is marginal, not that the host is wrong.
 - **txmac** must be the same for every node and must not change during the run.
   A change means that RX re-associated to another AP and is measuring the wrong
   link (issue #16 is the recovery path).
-- **clock ppm / rms**: rms is the honest quality figure (sub-millisecond is
-  good). ppm is `(host-per-node slope - 1)`, so a node that runs fast reads
-  negative; it only means anything over a long, low-jitter window.
+- **clock ppm / rms**: rms is a path metric (arrival jitter, DTIM batching,
+  scheduler stalls) — at the measured 10 Hz, 10-15 ms is the floor, so read it as
+  "how noisy is the receive path", not "how good is the board's crystal". ppm is
+  `(host-per-node slope - 1)`, so a node that runs fast reads negative. It is
+  fitted against `CLOCK_MONOTONIC` as of `csi_aggregate` W0-1, so a wall-clock
+  step on the host no longer moves it; run-1 archives predate that and keep the
+  wall-clock limitation.
 - **malformed** must be `0`. Anything else is the host refusing frames —
   `node_id 0` (unset `CSI_NODE_ID`), an unexpected chip id, or a truncated
   datagram.
@@ -104,9 +110,9 @@ Per run, in `captures/m0-<date>/`:
 The saved JSONL replays offline through the same pipeline:
 
     python3 tools/csi_aggregate.py --replay captures/m0-<date>/node-*.jsonl \
-        --dt 0.05 -o captures/m0-<date>/rerun
+        --dt 0.2 -o captures/m0-<date>/rerun
 
-A ten-minute two-node replay takes about half a minute. Per-bucket `frames`
+A ten-minute two-node replay takes about half a minute. `--dt 0.2` is the default and the right grid for the measured ~10 Hz: at 0.05 s half the buckets are empty, at 0.1 s 7.3 % were, at 0.2 s 1.2 %. Per-bucket `frames`
 counts can move by ±1 between runs when a timestamp lands exactly on the grid
 boundary; amplitudes and gap accounting do not.
 

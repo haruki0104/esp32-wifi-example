@@ -6,12 +6,21 @@ UDP stream (same host and port; the frame carries `node_id`), and this tool:
 
 - keys frames by `(node_id, sequence)` so duplicates and gaps are explicit;
 - fits an affine map from each node's `rx_ts_us` onto the host clock, so the
-  merged timeline is not hostage to UDP arrival jitter;
+  merged timeline is not hostage to UDP arrival jitter. The live path fits
+  against `CLOCK_MONOTONIC` (a wall-clock step or NTP slew must not move the
+  slope); `captured_at_utc` in the JSONL stays true wall clock, and a
+  `host_mono` field is recorded so an archive can be re-fitted the same way;
 - resamples the corrected times onto a fixed grid (`--dt`), emitting an
   explicit `is_gap` row per node and bucket instead of interpolating through
   a hole;
 - writes one JSONL per node (the raw records, unchanged) plus a long-format
-  merged CSV.
+  merged CSV;
+- reports each node's measured frames/s and warns when it falls under
+  `--rate-floor` (5 fps, the M0 abort floor).
+
+`--dt` defaults to 0.2 s because M0 measured ~10 frames/s per node: a 0.05 s
+grid leaves half the buckets empty and every empty bucket reads as loss
+downstream. Pass a smaller grid only for a stream that is actually faster.
 
 Long CSV columns: `t_unix, node_id, amp_mean, amp_std, rssi_dbm, frames,
 is_gap`. One row per (bucket, node); `frames == 0` and `is_gap == 1` mean the
@@ -20,7 +29,7 @@ node delivered nothing in that bucket. Rows are ordered by time, then node.
 Examples:
   python3 tools/csi_aggregate.py --port 5005 -o captures/m0
   python3 tools/csi_aggregate.py --replay captures/n1.jsonl captures/n2.jsonl \\
-      -o /tmp/m0 --dt 0.05
+      -o /tmp/m0 --dt 0.2
 """
 
 import argparse
@@ -46,7 +55,8 @@ from csi_read import (
     parse_frame,
 )
 
-DEFAULT_DT = 0.05
+DEFAULT_DT = 0.2
+DEFAULT_RATE_FLOOR = 5.0
 DEFAULT_FIT_WINDOW_S = 120.0
 MIN_FIT_PAIRS = 20
 TRIM_FRACTION = 0.10
@@ -154,6 +164,23 @@ class NodeStream:
         self.last_mac = None
         self.mac_changes = 0
         self.buckets = {}
+        self.first_host = None
+        self.last_host = None
+
+    @property
+    def span_s(self):
+        """Seconds between the first and last frame this node delivered."""
+        if self.first_host is None or self.last_host is None:
+            return 0.0
+        return self.last_host - self.first_host
+
+    @property
+    def rate(self):
+        """Measured frames/s over the node's own span (0.0 when it cannot)."""
+        span = self.span_s
+        if span <= 0 or self.frames == 0:
+            return 0.0
+        return self.frames / span
 
     def add(self, sequence, payload, first_word_invalid, rssi, host_time,
             node_time_s=None, mac=None):
@@ -166,6 +193,10 @@ class NodeStream:
 
         self.gaps += seq_gap(self.last_seq, seq)
         self.last_seq = seq
+
+        if self.first_host is None:
+            self.first_host = float(host_time)
+        self.last_host = float(host_time)
 
         # The TX MAC should never change for a node: a new one means the board
         # re-associated to a different AP (the fallback network) and its frames
@@ -309,6 +340,10 @@ def record_from_jsonl(record):
         "rssi": int(record.get("rssi_dbm", 0)),
         "mac": bytes.fromhex(record.get("source_mac", "").replace(":", "")),
         "host_time": host_time,
+        # Newer archives also carry the monotonic receipt time (W0-1); replay
+        # prefers it so a wall-clock step in the original run cannot tilt the
+        # fitted slope.
+        "host_mono": record.get("host_mono"),
         "node_time_s": (rx_ts_us / 1e6) if rx_ts_us else None,
     }
 
@@ -352,8 +387,16 @@ def merged_rows(streams, start_index, end_index, dt):
 
 
 def replay(paths, dt):
-    """Build node streams from archived JSONL files (no hardware needed)."""
+    """Build node streams from archived JSONL files (no hardware needed).
+
+    Records written by the live path carry `host_mono`; when present the fit
+    uses the monotonic receipt time plus a constant offset taken from the first
+    such record, so `t_unix` still reads as unix time while a wall-clock step in
+    the original run cannot tilt the slope. Older archives fall back to the
+    archived wall timestamp.
+    """
     streams = {}
+    mono_offset = None
     for path in paths:
         with Path(path).open(encoding="utf-8") as handle:
             for line in handle:
@@ -365,6 +408,13 @@ def replay(paths, dt):
                 except (ValueError, KeyError) as error:
                     print(f"{path}: skipped record ({error})", file=sys.stderr)
                     continue
+                if record["host_mono"] is not None:
+                    if mono_offset is None:
+                        mono_offset = record["host_time"] - float(
+                            record["host_mono"])
+                    host_time = float(record["host_mono"]) + mono_offset
+                else:
+                    host_time = record["host_time"]
                 stream = streams.get(record["node_id"])
                 if stream is None:
                     stream = streams[record["node_id"]] = NodeStream(
@@ -375,7 +425,7 @@ def replay(paths, dt):
                     payload=record["payload"],
                     first_word_invalid=record["first_word_invalid"],
                     rssi=record["rssi"],
-                    host_time=record["host_time"],
+                    host_time=host_time,
                     node_time_s=record["node_time_s"],
                     mac=record["mac"],
                 )
@@ -391,6 +441,10 @@ def run_live(listen, port, dt, duration, output_dir, expected_nodes,
     malformed = 0
     seen_tx = 0
     started = time.monotonic()
+    # One fixed offset from the monotonic clock: the fitted timeline must not
+    # move when the wall clock is slewed or stepped, but t_unix should still
+    # look like unix time for anyone reading the CSV.
+    epoch_offset = time.time() - started
     deadline = started + duration if duration else None
     last_flush = started
 
@@ -410,7 +464,9 @@ def run_live(listen, port, dt, duration, output_dir, expected_nodes,
                     datagram, addr = sock.recvfrom(MAX_FRAME_SIZE + 1)
                 except socket.timeout:
                     continue
-                host_time = time.time()
+                host_mono = time.monotonic()
+                # Fit and bucket on the monotonic clock (see DEFAULT_FIT note).
+                host_time = host_mono + epoch_offset
                 try:
                     frame = parse_frame(datagram, expected_chips)
                 except ValueError as error:
@@ -442,6 +498,9 @@ def run_live(listen, port, dt, duration, output_dir, expected_nodes,
                 record = frame_to_record(frame)
                 record["sender_ip"] = addr[0]
                 record["sender_port"] = addr[1]
+                # Monotonic receipt time: lets a future re-analysis fit against
+                # a clock the wall clock cannot move (W0-1).
+                record["host_mono"] = host_mono
                 writer_for(frame.node_id).write(json.dumps(record) + "\n")
                 frame_total += 1
                 if time.monotonic() - last_flush >= 1.0:
@@ -455,12 +514,14 @@ def run_live(listen, port, dt, duration, output_dir, expected_nodes,
     return streams, frame_total, malformed, seen_tx
 
 
-def summarise(streams, output_dir, dt):
+def summarise(streams, output_dir, dt, rate_floor=None):
     lines = []
+    low_rate = []
     for node_id in sorted(streams):
         stream = streams[node_id]
         lines.append(
-            f"node {node_id} (chip {stream.chip}): {stream.frames} frames, "
+            f"node {node_id} (chip {stream.chip}): {stream.frames} frames "
+            f"({stream.rate:.2f}/s), "
             f"{stream.gaps} seq gaps, "
             f"{stream.duplicates} duplicates, "
             f"txmac {stream.last_mac.hex() if stream.last_mac else '?'}"
@@ -468,13 +529,15 @@ def summarise(streams, output_dir, dt):
             f"clock {stream.clock.ppm:+.1f} ppm rms {stream.clock.rms_ms:.2f} ms"
             f"{f', {stream.clock.fallbacks} arrival fallbacks' if stream.clock.fallbacks else ''}"
         )
+        if rate_floor is not None and stream.rate < rate_floor:
+            low_rate.append(node_id)
     rows = 0
     if streams:
         indices = [i for s in streams.values() for i in s.buckets]
         if indices:
             rows = (max(indices) - min(indices) + 1) * len(streams)
     lines.append(f"{len(streams)} node(s), {rows} merged rows at dt={dt}s")
-    return "\n".join(lines)
+    return "\n".join(lines), low_rate
 
 
 def main(argv=None):
@@ -486,7 +549,14 @@ def main(argv=None):
     parser.add_argument("--replay", nargs="+", type=Path, default=None,
                         help="one or more v2 JSONL captures instead of UDP")
     parser.add_argument("--dt", type=float, default=DEFAULT_DT,
-                        help=f"resample grid in seconds (default {DEFAULT_DT})")
+                        help=f"resample grid in seconds (default {DEFAULT_DT}, "
+                             "sized for the measured ~10 frames/s)")
+    parser.add_argument("--rate-floor", type=float, default=DEFAULT_RATE_FLOOR,
+                        help="warn when a node's measured rate is below this "
+                             "many frames/s (default "
+                             f"{DEFAULT_RATE_FLOOR}, the M0 abort floor)")
+    parser.add_argument("--strict", action="store_true",
+                        help="exit non-zero when any node is below --rate-floor")
     parser.add_argument("--nodes", default="",
                         help="expected node ids, comma separated (warns on others)")
     parser.add_argument("--chips", default="1,2",
@@ -502,6 +572,8 @@ def main(argv=None):
         parser.error("--port must be between 1 and 65535")
     if args.dt <= 0:
         parser.error("--dt must be positive")
+    if args.rate_floor < 0:
+        parser.error("--rate-floor must be 0 or greater")
     if args.duration < 0:
         parser.error("--duration must be 0 or greater")
     expected = {int(part) for part in args.nodes.split(",") if part.strip()}
@@ -551,9 +623,15 @@ def main(argv=None):
     csv_path = output_dir / "merged.csv"
     write_csv(csv_path, (row for _, row in merged_rows(
         list(streams.values()), start, end, args.dt)))
-    print(summarise(streams, output_dir, args.dt))
+    summary, low_rate = summarise(streams, output_dir, args.dt, args.rate_floor)
+    print(summary)
     print(f"frames={frame_total} malformed={malformed} tx_frames_ignored={seen_tx}")
     print(f"wrote {csv_path}")
+    if low_rate:
+        print(f"WARNING: node(s) {low_rate} below --rate-floor "
+              f"{args.rate_floor} frames/s", file=sys.stderr)
+        if args.strict:
+            return 3
     return 0
 
 

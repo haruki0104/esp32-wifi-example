@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 
 from csi_aggregate import (
     CSV_COLUMNS,
+    DEFAULT_DT,
     LinearClock,
     NodeStream,
     bucket_index,
@@ -13,6 +14,7 @@ from csi_aggregate import (
     merged_rows,
     replay,
     seq_gap,
+    summarise,
     write_csv,
 )
 
@@ -241,3 +243,68 @@ class ReplayTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ClockStepImmunityTests(unittest.TestCase):
+    """W0-1: the fitted slope must ignore a wall-clock step on the host."""
+
+    def write_step_capture(self, path, frames=200, step_at=100, step_s=0.5,
+                           with_mono=True):
+        record_list = []
+        for index in range(frames):
+            host = 10.0 + index * 0.05
+            if index >= step_at:
+                host += step_s          # NTP step / manual clock change
+            record = make_record(1, index, host,
+                                 rx_ts_us=int((5000.0 + index * 0.05) * 1e6))
+            if with_mono:
+                record["host_mono"] = 5000.0 + index * 0.05
+            record_list.append(record)
+        with Path(path).open("w", encoding="utf-8") as handle:
+            for record in record_list:
+                handle.write(json.dumps(record) + "\n")
+
+    def test_monotonic_times_ignore_a_wall_step(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "stepped.jsonl"
+            self.write_step_capture(path, with_mono=True)
+            stream = replay([path], dt=DEFAULT_DT)[1]
+            self.assertLess(abs(stream.clock.ppm), 5.0)
+            self.assertLess(stream.clock.rms_ms, 20.0)
+
+    def test_wall_only_capture_shows_the_step(self):
+        # The same data without host_mono: the step lands in the residuals,
+        # which is exactly what W0-1 removes for new captures.
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "wall-only.jsonl"
+            self.write_step_capture(path, with_mono=False)
+            stream = replay([path], dt=DEFAULT_DT)[1]
+            self.assertGreater(stream.clock.rms_ms, 100.0)
+
+
+class RateAndFloorTests(unittest.TestCase):
+    """W0-2: report the measured rate and warn under the abort floor."""
+
+    def test_default_grid_matches_the_measured_rate(self):
+        self.assertEqual(DEFAULT_DT, 0.2)
+
+    def test_rate_uses_the_nodes_own_span(self):
+        stream = NodeStream(1, dt=0.2)
+        for index in range(10):
+            add(stream, index + 1, host_time=100.0 + index * 0.2)
+        self.assertAlmostEqual(stream.span_s, 1.8, places=6)
+        self.assertAlmostEqual(stream.rate, 10 / 1.8, places=6)
+
+    def test_summarise_flags_a_node_under_the_floor(self):
+        slow = NodeStream(1, dt=0.2)
+        for index in range(3):
+            add(slow, index + 1, host_time=100.0 + index * 2.0)
+        fast = NodeStream(2, dt=0.2)
+        for index in range(30):
+            add(fast, index + 1, host_time=100.0 + index * 0.1)
+
+        text, low_rate = summarise({1: slow, 2: fast}, Path("."), 0.2,
+                                   rate_floor=5.0)
+        self.assertEqual(low_rate, [1])
+        self.assertIn(f"{slow.rate:.2f}/s", text)   # 3 frames over a 4 s span
+        self.assertIn(f"{fast.rate:.2f}/s", text)
