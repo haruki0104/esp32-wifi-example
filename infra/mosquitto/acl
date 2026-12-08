@@ -1,0 +1,13 @@
+# ACLs for the local ingest broker.
+#
+# Anonymous clients (allow_anonymous true) still get restricted here: publish
+# and subscribe only inside the CSI namespace. The aggregator/ingest subscriber
+# needs read; the publisher needs write. Both are the same client set locally,
+# so readwrite on the prefix.
+#
+# P2 replaces this with per-site client certificates and a per-site prefix.
+
+topic readwrite csi/#
+
+# Broker introspection for the healthcheck and local debugging.
+topic read $SYS/#

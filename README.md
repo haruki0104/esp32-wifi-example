@@ -229,3 +229,22 @@ tool on a full CSV remains the reference for scoring, and thresholds are
 provisional until walk-through experiments set the operating range. As with
 all CSI work here, this visualizes signal variation; it does not classify
 presence or posture (see `docs/csi-human-sensing.md`).
+
+### Multi-node aggregation and MQTT upstream
+
+`tools/csi_aggregate.py` merges several RX streams (one UDP port, `node_id` in
+the frame) onto a single timeline: per-node dedupe on `(node_id, seq)`, a
+clock fit against `CLOCK_MONOTONIC`, resampling with explicit `is_gap` rows,
+per-node JSONL plus a long-format `merged.csv`. It is the reference for
+scoring; the procedure and the numbers that matter are in
+[docs/m0-acceptance.md](docs/m0-acceptance.md).
+
+`tools/csi_mqtt_publish.py` adds an upstream path for remote sites: same UDP
+input, a bounded on-disk spool, and binary batches over MQTT (QoS 1) to
+`csi/v2/<site>/<node>/frames` with a retained status topic per node. Frames
+are published as they arrived — no hex, no per-frame JSON. `--replay` backfills
+an archived `node-*.jsonl` through the same batch path, and `--dry-run` works
+without a broker or `paho-mqtt` installed. A loopback broker for local
+validation lives in [`infra/mosquitto/`](infra/mosquitto/README.md) (Docker);
+the remote-backend plan is
+[docs/csi-scalable-architecture.md](docs/csi-scalable-architecture.md).
