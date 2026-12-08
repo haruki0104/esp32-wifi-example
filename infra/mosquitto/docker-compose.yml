@@ -1,0 +1,32 @@
+# Local broker for CSI ingest (P1 of docs/csi-scalable-architecture.md)
+#
+# Plain MQTT on 127.0.0.1:1883 for internal-network validation. TLS is P2
+# (see docs/ec2-broker.md once it exists); do not expose 1883 beyond the host.
+#
+#   docker compose -f infra/mosquitto/docker-compose.yml up -d
+#   docker compose -f infra/mosquitto/docker-compose.yml logs -f
+#   docker compose -f infra/mosquitto/docker-compose.yml down
+
+services:
+  mosquitto:
+    image: eclipse-mosquitto:2
+    container_name: csi-mosquitto
+    restart: unless-stopped
+    ports:
+      # bound to loopback on purpose: a broker with allow_anonymous must not be
+      # reachable from the LAN, let alone the internet.
+      - "127.0.0.1:1883:1883"
+    volumes:
+      - ./mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./acl:/mosquitto/config/acl:ro
+      - mosquitto-data:/mosquitto/data
+    healthcheck:
+      # a broker that answers a SUBSCRIBE is a broker that is actually serving
+      test: ["CMD-SHELL", "mosquitto_sub -h 127.0.0.1 -t '$$SYS/#' -C 1 -W 3 >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+volumes:
+  mosquitto-data:
