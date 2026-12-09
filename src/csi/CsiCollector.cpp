@@ -18,6 +18,12 @@ constexpr size_t kMaxLen = 512;
 constexpr uint32_t kPingIntervalMs = 100;
 constexpr int kFramesPerLoop = 4;
 constexpr uint16_t kLocalUdpPort = 5006;
+// After this many consecutive failed frames, stop attempting UDP for
+// kSendFailBackoffMs (one probe per backoff window to detect recovery).
+// Keeps an unreachable host from eating airtime on doomed ARP while the
+// queue keeps accounting every dropped frame via the drops counter.
+constexpr uint32_t kSendFailBackoffAfter = 20;
+constexpr uint32_t kSendFailBackoffMs = 1000;
 
 struct Slot {
   int8_t rssi;
@@ -306,19 +312,31 @@ void CsiCollector::sendPending() {
     header.drops = dropsSince > 0xFFFF ? 0xFFFF
                                        : static_cast<uint16_t>(dropsSince);
 
-    bool sent = udp_.beginPacket(hostIp_, hostPort_) == 1;
-    if (sent) {
-      sent = udp_.write(reinterpret_cast<const uint8_t*>(&header),
-                        sizeof(header)) == sizeof(header);
-      if (slot.len > 0) {
-        sent = udp_.write(reinterpret_cast<const uint8_t*>(slot.data),
-                          slot.len) == slot.len &&
-               sent;
+    const uint32_t now = millis();
+    bool sent = false;
+    if (now >= udpSkipUntilMs_) {
+      sent = udp_.beginPacket(hostIp_, hostPort_) == 1;
+      if (sent) {
+        sent = udp_.write(reinterpret_cast<const uint8_t*>(&header),
+                          sizeof(header)) == sizeof(header);
+        if (slot.len > 0) {
+          sent = udp_.write(reinterpret_cast<const uint8_t*>(slot.data),
+                            slot.len) == slot.len &&
+                 sent;
+        }
+        sent = udp_.endPacket() == 1 && sent;
       }
-      sent = udp_.endPacket() == 1 && sent;
+      if (sent) {
+        consecutiveFails_ = 0;
+        udpSkipUntilMs_ = 0;
+      }
     }
     if (!sent) {
       noteDrop();
+      sendFailTotal_++;
+      if (++consecutiveFails_ >= kSendFailBackoffAfter) {
+        udpSkipUntilMs_ = now + kSendFailBackoffMs;
+      }
     }
     xQueueSend(freeQueue, &index, 0);
   }
