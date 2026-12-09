@@ -23,6 +23,10 @@ C5 board definitions, so M0 runs on ESP32 + S3.
   line. Before capture starts, that line reads `CSI: waiting`.
 - Prints boot and status text, including `CSI_UDP_START` when transmission
   starts. Wi-Fi loss stops capture and retries the connection.
+- The TX node prints `TX_BEACON_START` once and `TX_RATE n/s` every second;
+  an RX node whose host is unreachable prints rate-limited
+  `CSI_SEND_FAIL n` (frames lost in that second) instead of one error per
+  frame, and shows the count on the OLED status line.
 
 OLED initialization failure hangs in `setup`. A failed NTP wait does not block
 CSI once the gateway address is known. This firmware does not classify
