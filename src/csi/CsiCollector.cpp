@@ -314,7 +314,9 @@ void CsiCollector::sendPending() {
 
     const uint32_t now = millis();
     bool sent = false;
+    bool attempted = false;
     if (now >= udpSkipUntilMs_) {
+      attempted = true;
       sent = udp_.beginPacket(hostIp_, hostPort_) == 1;
       if (sent) {
         sent = udp_.write(reinterpret_cast<const uint8_t*>(&header),
@@ -334,7 +336,10 @@ void CsiCollector::sendPending() {
     if (!sent) {
       noteDrop();
       sendFailTotal_++;
-      if (++consecutiveFails_ >= kSendFailBackoffAfter) {
+      // Re-arm only on a real attempt. Re-arming on skipped frames used to
+      // push the window out every frame at 10 fps, so the probe that detects
+      // recovery never ran and the node stayed deaf until a reset.
+      if (attempted && ++consecutiveFails_ >= kSendFailBackoffAfter) {
         udpSkipUntilMs_ = now + kSendFailBackoffMs;
       }
     }
