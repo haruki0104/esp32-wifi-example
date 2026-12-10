@@ -76,6 +76,10 @@ CsiCollector csiCollector;
 TxBeacon txBeacon;
 uint32_t lastDisplayUpdate = 0;
 uint32_t lastTxRetryMs = 0;
+uint32_t lastSendFailTotal = 0;
+uint32_t lastSendFailPrintMs = 0;
+uint32_t displaySendFailBase = 0;
+uint32_t lastSecondSendFails = 0;
 bool streamStarted = false;
 
 void formatCsiStatus(char* buffer, size_t size) {
@@ -99,8 +103,14 @@ void formatCsiStatus(char* buffer, size_t size) {
   uint32_t rate = 0;
   uint16_t drops = 0;
   csiCollector.sampleStatus(rate, drops);
-  snprintf(buffer, size, "N%u %lu/s d%u", CSI_NODE_ID,
-           static_cast<unsigned long>(rate), drops);
+  if (lastSecondSendFails > 0) {
+    snprintf(buffer, size, "N%u %lu/s F%lu", CSI_NODE_ID,
+             static_cast<unsigned long>(rate),
+             static_cast<unsigned long>(lastSecondSendFails));
+  } else {
+    snprintf(buffer, size, "N%u %lu/s d%u", CSI_NODE_ID,
+             static_cast<unsigned long>(rate), drops);
+  }
 }
 
 void connectAndStartClock() {
@@ -225,10 +235,22 @@ void loop() {
   }
   if (streamStarted) {
     csiCollector.sendPending();
+    const uint32_t sendFails = csiCollector.sendFailTotal();
+    const uint32_t nowMs = millis();
+    if (sendFails != lastSendFailTotal &&
+        nowMs - lastSendFailPrintMs >= 1000) {
+      Serial.printf("CSI_SEND_FAIL %lu\n",
+                    static_cast<unsigned long>(sendFails - lastSendFailTotal));
+      lastSendFailPrintMs = nowMs;
+      lastSendFailTotal = sendFails;
+    }
   }
 
   if (millis() - lastDisplayUpdate >= kDisplayIntervalMs) {
     lastDisplayUpdate = millis();
+    lastSecondSendFails =
+        csiCollector.sendFailTotal() - displaySendFailBase;
+    displaySendFailBase = csiCollector.sendFailTotal();
     char status[22];
     formatCsiStatus(status, sizeof(status));
     tm localTime{};

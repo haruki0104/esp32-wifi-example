@@ -16,10 +16,24 @@ Nothing here is exposed beyond this machine: the listener is bound to
 
     docker exec csi-mosquitto mosquitto_sub -h 127.0.0.1 -t 'csi/#' -v -W 3
 
-Subscribe in one shell and publish from another:
+Publish retained, then read it back (the retained flag removes the
+publish-before-subscribe race; the last line clears the topic):
 
-    docker exec csi-mosquitto mosquitto_pub -h 127.0.0.1 -t csi/selftest -m ok
-    docker exec csi-mosquitto mosquitto_sub -h 127.0.0.1 -t 'csi/#' -C 1 -W 5
+    docker exec csi-mosquitto mosquitto_pub -h 127.0.0.1 -t csi/selftest -m ok -r
+    docker exec csi-mosquitto mosquitto_sub -h 127.0.0.1 -t csi/selftest -C 1 -W 5
+    docker exec csi-mosquitto mosquitto_pub -h 127.0.0.1 -t csi/selftest -n -r
+
+## Menu
+
+Every command in this README is also a menu entry, and each entry prints the
+command it runs so the menu doubles as documentation:
+
+    infra/mosquitto/menu.sh            # interactive
+    infra/mosquitto/menu.sh status     # or run one action and exit
+
+Actions: `status`, `start`, `stop`, `restart`, `logs`, `follow`, `selftest`,
+`subscribe [topic]`, `status-topics`, `publisher [site]`, `replay`, `spool`,
+`clear-spool`, `config`, `down`.
 
 ## Use with the publisher
 

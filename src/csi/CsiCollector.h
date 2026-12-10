@@ -12,6 +12,11 @@ class CsiCollector {
   bool isRunning() const;
   void sampleStatus(uint32_t& ratePerSec, uint16_t& recentDrops);
   void sendPending();
+  // Cumulative frames not delivered because UDP transmit failed or was
+  // skipped during backoff. Distinct from queue drops reported as `drops`
+  // in the frame header. Monotonic; the sketch diffs it once per second
+  // for the rate-limited CSI_SEND_FAIL line.
+  uint32_t sendFailTotal() const { return sendFailTotal_; }
 
  private:
   WiFiUDP udp_;
@@ -23,4 +28,7 @@ class CsiCollector {
   uint32_t lastDrops_ = 0;
   uint32_t cachedRate_ = 0;
   uint16_t cachedDrops_ = 0;
+  volatile uint32_t sendFailTotal_ = 0;
+  uint32_t udpSkipUntilMs_ = 0;
+  uint32_t consecutiveFails_ = 0;
 };
