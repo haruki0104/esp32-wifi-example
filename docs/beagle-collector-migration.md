@@ -1,10 +1,33 @@
 # Move the CSI collector to BeagleY-AI
 
-The Beagle is the on-site recorder. Use Ethernet (or another management link)
-for SSH and Wi-Fi for the ESP32 TX softAP. The management IP is
-`192.168.212.159`. Reserve a separate, unused IPv4 address in the TX softAP
-subnet for the Beagle's Wi-Fi interface. Verify the management route stays on
-the management link after joining the softAP.
+Use Ethernet (or another management link) for SSH and Wi-Fi for the ESP32
+TX softAP. The bench Beagle has used `192.168.212.159` and
+`192.168.212.160` on Ethernet. Verify the current address before connecting
+or reserve a management DHCP lease. Reserve a separate, unused IPv4 address
+in the TX softAP subnet for the collector's Wi-Fi interface. Verify the
+management route stays on the management link after joining the softAP.
+
+## Reuse the three boards with a different collector
+
+- Keep the classic ESP32 on `esp32_tx` (ID 255) and the two S3 boards on
+  `esp32s3_rx1` (ID 1) and `esp32s3_rx2` (ID 2). Record the USB hardware
+  IDs and physical placements before moving the kit.
+- Check out the same tested Git revision on the new Linux host. The
+  repository includes the collector, MQTT publisher and broker configuration.
+  Keep `include/secrets.h`, site-specific service values, capture archives
+  and MQTT spool data local. Transfer archives or spool data separately
+  where needed.
+- If the new collector takes over the previous collector's softAP address,
+  disconnect the previous host from that address before assigning it.
+  Otherwise set `CSI_HOST_IP` to the new collector's softAP address in the
+  local firmware configuration and rebuild TX and both RX images. Maintain
+  the prior configuration for rollback. The management IP is used for SSH.
+- For local MQTT, use the [broker runbook](../infra/mosquitto/README.md) on
+  the new host. Docker with Compose and the publisher's Python dependency
+  are required for that setup. The broker listens on loopback. Give the new
+  site its own publisher `--site` and spool directory. Replay a short capture
+  before attempting live MQTT, since the live aggregator and publisher both
+  use UDP 5005 by default.
 
 ## Stages and milestones
 
