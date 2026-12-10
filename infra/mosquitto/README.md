@@ -51,3 +51,29 @@ machine. Watch the traffic it produces with:
 - Not TLS. P2 (EC2) replaces this file with mTLS and one client certificate per
   site — see the plan's §3.4.
 - Not HA. Single container, `restart: unless-stopped`, persistent volume.
+
+## Running the broker on another machine
+
+The broker is portable; the *publisher* is not, and that distinction is the
+whole architecture.
+
+- **What moves: the broker only.** Copy this directory (`docker-compose.yml`,
+  `mosquitto.conf`, `acl`, `menu.sh`) to the other host and
+  `docker compose up -d`. The image is multi-arch — `linux/amd64`,
+  `linux/arm64/v8`, `linux/arm/v6` are all published — so a BeagleY-AI, a
+  Raspberry Pi or an EC2 instance runs the same compose file unmodified.
+- **What must not move: the publisher.** It receives the RX nodes' UDP on the
+  measurement network, so it has to sit next to the boards (the ESP32/TX has no
+  uplink and no MQTT client at all). Point it at the remote broker instead:
+
+      BROKER=192.168.50.10 infra/mosquitto/menu.sh publisher lab
+
+  or directly: `python3 tools/csi_mqtt_publish.py --site lab --broker 192.168.50.10`.
+  `paho-mqtt` is pure Python (`py3-none-any` wheel), so the publisher runs on any
+  host with `python3` — ARM included.
+- **What must change before it leaves loopback.** The compose file binds
+  `127.0.0.1` on purpose, and anonymous access is only acceptable because of
+  that. Exposing it on a LAN means, at minimum: bind `0.0.0.0`, switch
+  `allow_anonymous` off, add `password_file` or client certificates, and give
+  each site its own ACL prefix. Anything reachable from the internet gets mTLS
+  (P2), not a password file.

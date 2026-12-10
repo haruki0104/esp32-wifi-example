@@ -134,9 +134,13 @@ act_status_topics() {
 act_publisher() {
   local site="${1:-lab}"
   cd "$REPO_ROOT" || die "cannot cd to $REPO_ROOT"
-  head2 "Live publisher (UDP 5005 -> broker), site=$site"
+  local broker="${BROKER:-127.0.0.1}"
+  local port="${BROKER_PORT:-1883}"
+  head2 "Live publisher (UDP 5005 -> $broker:$port), site=$site"
   say "Needs a board sending to this host; Ctrl-C stops it."
-  run "$PYTHON" tools/csi_mqtt_publish.py --site "$site"
+  say "Remote broker: BROKER=<ip> BROKER_PORT=1883 $0 publisher $site"
+  run "$PYTHON" tools/csi_mqtt_publish.py --site "$site" \
+      --broker "$broker" --broker-port "$port"
 }
 
 act_replay() {
