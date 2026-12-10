@@ -1,0 +1,24 @@
+[Unit]
+Description=CSI local archive collector
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+DynamicUser=yes
+StateDirectory=csi-collector
+StateDirectoryMode=0750
+WorkingDirectory=/var/lib/csi-collector
+EnvironmentFile=/etc/csi-collector.env
+ExecStart=/usr/bin/python3 -u /opt/csi-collector/tools/csi_aggregate.py --listen ${CSI_LISTEN_IP} --port ${CSI_PORT} --nodes 1,2 --chips 1,2 --duration ${CSI_DURATION_SECONDS} --strict
+Restart=always
+RestartSec=2s
+UMask=0027
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target
